@@ -8,4 +8,5 @@ vectors, not independent cryptographic known answers.
 
 The XMSS test suite runner has the following handlers:
 
+- [`signer_restore`](./signer_restore.md)
 - [`verify`](./verify.md)
