@@ -5,9 +5,10 @@ from eth_consensus_specs.test.context import (
     with_presets,
 )
 from eth_consensus_specs.test.helpers.constants import PQ
-from eth_consensus_specs.test.helpers.keys import get_vrf_root, xmss_pubkeys
+from eth_consensus_specs.test.helpers.keys import get_vrf_root, pubkeys, xmss_pubkeys
 
 WITHDRAWAL_CREDENTIALS = b"\x02" + b"\x00" * 11 + b"\x22" * 20
+OTHER_WITHDRAWAL_CREDENTIALS = b"\x02" + b"\x00" * 11 + b"\x33" * 20
 
 
 def prepare_validator_preregistration_request(spec, key_index):
@@ -116,3 +117,58 @@ def test_validator_preregistration_request_pending_deposit(spec, state):
     request = prepare_validator_preregistration_request(spec, key_index)
 
     yield from run_validator_preregistration_request_processing(spec, state, request, valid=False)
+
+
+def append_legacy_pending_deposit(spec, state, key_index):
+    """
+    Queue a deposit named by the BLS public key at ``key_index`` with
+    ``WITHDRAWAL_CREDENTIALS``, as a deposit made before the upgrade.
+    """
+    state.pending_deposits.append(
+        spec.PendingDeposit(
+            pubkey=pubkeys[key_index],
+            withdrawal_credentials=WITHDRAWAL_CREDENTIALS,
+            amount=spec.MIN_ACTIVATION_BALANCE,
+            signature=spec.BLSSignature(),
+            slot=state.slot,
+        )
+    )
+
+
+@with_phases([PQ])
+@spec_state_test
+def test_validator_preregistration_request_legacy_pending_deposit(spec, state):
+    """
+    A pending deposit named by a BLS public key is pending for the key that
+    the public key and its withdrawal credentials derive.
+    """
+    key_index = len(state.validators)
+    append_legacy_pending_deposit(spec, state, key_index)
+    request = prepare_validator_preregistration_request(spec, key_index)
+    request.pubkey = spec.compute_validator_deposit_pubkey(
+        pubkeys[key_index], WITHDRAWAL_CREDENTIALS
+    )
+
+    yield from run_validator_preregistration_request_processing(spec, state, request, valid=False)
+
+
+@with_phases([PQ])
+@spec_state_test
+def test_validator_preregistration_request_legacy_pending_deposit_other_credentials(spec, state):
+    """
+    The key that the same BLS public key derives with other withdrawal
+    credentials has no pending deposit and can be preregistered.
+    """
+    key_index = len(state.validators)
+    append_legacy_pending_deposit(spec, state, key_index)
+    request = prepare_validator_preregistration_request(spec, key_index)
+    request.pubkey = spec.compute_validator_deposit_pubkey(
+        pubkeys[key_index], OTHER_WITHDRAWAL_CREDENTIALS
+    )
+    assert request.pubkey != spec.compute_validator_deposit_pubkey(
+        pubkeys[key_index], WITHDRAWAL_CREDENTIALS
+    )
+
+    yield from run_validator_preregistration_request_processing(spec, state, request)
+
+    assert [p.pubkey for p in state.validator_preregistrations] == [request.pubkey]

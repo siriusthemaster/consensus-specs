@@ -119,3 +119,57 @@ def test_bls_deposit_request_ignores_preregistration(spec, state):
     assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
 
     assert state.validator_preregistrations == pre_state.validator_preregistrations
+
+
+@with_phases([PQ])
+@spec_state_test
+def test_bls_deposit_request_matching_derived_preregistration(spec, state):
+    """
+    A deposit named by a BLS public key consumes the preregistration of the
+    key that the public key and its withdrawal credentials derive.
+    """
+    validator_index = len(state.validators)
+    deposit_request = prepare_deposit_request(
+        spec,
+        validator_index,
+        spec.MIN_ACTIVATION_BALANCE,
+        withdrawal_credentials=WITHDRAWAL_CREDENTIALS,
+    )
+    deposit_request.pubkey = pubkeys[validator_index]
+    derived = spec.compute_validator_deposit_pubkey(deposit_request.pubkey, WITHDRAWAL_CREDENTIALS)
+    preregister(spec, state, derived, deposit_request.signature[:36])
+
+    pre_state = state.copy()
+    yield from run_deposit_request_processing(spec, state, deposit_request)
+    assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+
+    assert len(state.validator_preregistrations) == 0
+
+
+@with_phases([PQ])
+@spec_state_test
+def test_bls_deposit_request_other_credentials_keeps_derived_preregistration(spec, state):
+    """
+    One BLS public key with two withdrawal credentials derives two keys: a
+    deposit with the other credentials does not touch the preregistration of
+    the first key.
+    """
+    validator_index = len(state.validators)
+    deposit_request = prepare_deposit_request(
+        spec,
+        validator_index,
+        spec.MIN_ACTIVATION_BALANCE,
+        withdrawal_credentials=OTHER_WITHDRAWAL_CREDENTIALS,
+    )
+    deposit_request.pubkey = pubkeys[validator_index]
+    derived = spec.compute_validator_deposit_pubkey(deposit_request.pubkey, WITHDRAWAL_CREDENTIALS)
+    assert derived != spec.compute_validator_deposit_pubkey(
+        deposit_request.pubkey, OTHER_WITHDRAWAL_CREDENTIALS
+    )
+    preregister(spec, state, derived, b"\x44" * 36)
+
+    pre_state = state.copy()
+    yield from run_deposit_request_processing(spec, state, deposit_request)
+    assert_process_deposit_request(spec, state, pre_state, deposit_request=deposit_request)
+
+    assert state.validator_preregistrations == pre_state.validator_preregistrations
