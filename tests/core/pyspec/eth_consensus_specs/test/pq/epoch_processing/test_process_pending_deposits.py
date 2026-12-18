@@ -191,6 +191,39 @@ def test_repeat_deposit_to_new_legacy_validator_is_postponed(spec, state):
     assert len(state.pending_deposits) == 1
 
 
+@with_phases([PQ])
+@spec_state_test
+def test_top_up_withdrawable_legacy_validator_applied_without_churn(spec, state):
+    """
+    A deposit that names a withdrawable legacy validator by its BLS public key
+    and withdrawal credentials finds it by the derived key, so it is applied
+    without consuming churn, even above the churn limit.
+    """
+    index = len(state.validators)
+    first = prepare_pending_deposit(spec, index, spec.MIN_ACTIVATION_BALANCE)
+    first.pubkey = pubkeys[index]
+    spec.apply_pending_deposit(state, first)
+    validator = state.validators[index]
+    assert validator.pubkey == spec.compute_validator_deposit_pubkey(
+        pubkeys[index], first.withdrawal_credentials
+    )
+    validator.withdrawable_epoch = spec.get_current_epoch(state)
+    churn = spec.get_activation_churn_limit(state)
+    amount = churn + spec.EFFECTIVE_BALANCE_INCREMENT
+    top_up = prepare_pending_deposit(spec, index, amount)
+    top_up.pubkey = pubkeys[index]
+    assert top_up.withdrawal_credentials == first.withdrawal_credentials
+    state.pending_deposits.append(top_up)
+    state.deposit_balance_to_consume = 0
+
+    yield from run_process_pending_deposits(spec, state)
+
+    assert len(state.validators) == index + 1
+    assert state.balances[index] == spec.MIN_ACTIVATION_BALANCE + amount
+    assert len(state.pending_deposits) == 0
+    assert state.deposit_balance_to_consume == 0
+
+
 # New validators named by an XMSS public key
 
 CAP = 60
