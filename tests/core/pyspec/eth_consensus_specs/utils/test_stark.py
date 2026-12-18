@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import pytest
 
 from . import stark, xmss
-from .test_xmss import MESSAGE, OTHER_PUBKEY, PUBKEY, SIGNATURE
+from .test_xmss import LEAF_INDEX, MESSAGE, OTHER_PUBKEY, PUBKEY, SIGNATURE
 
 
 @dataclass
@@ -62,6 +62,34 @@ def test_verify_aggregates_trailing_bytes():
     statements = [Statement([PUBKEY], MESSAGE)]
     proof = stark.ProveAggregates(statements, [[SIGNATURE]]) + b"\x00"
     assert not stark.VerifyAggregates(statements, proof)
+
+
+def test_verify_aggregates_signatures_at_any_leaf():
+    # A proof does not bind the leaf index, so one statement accepts
+    # signatures made at different leaves, none of them the KAT's.
+    pubkey = xmss.SkToPk(7)
+    signatures = [xmss.Sign(7, leaf, MESSAGE) for leaf in (0, 1, 5)]
+    assert len({xmss.GetLeafIndex(signature) for signature in signatures}) == 3
+    statements = [Statement([pubkey] * 3, MESSAGE)]
+    assert stark.VerifyAggregates(statements, stark.ProveAggregates(statements, [signatures]))
+
+
+def test_verify_aggregates_changed_leaf_index():
+    # The leaf index is read from the signature, and the signature must
+    # verify at that leaf: rewriting the index in place makes it fail.
+    leaf_bytes = (LEAF_INDEX + 1).to_bytes(xmss.LEAF_INDEX_SIZE, "little")
+    changed = leaf_bytes + SIGNATURE[xmss.LEAF_INDEX_SIZE :]
+    assert xmss.GetLeafIndex(changed) == LEAF_INDEX + 1
+    statements = [Statement([PUBKEY], MESSAGE)]
+    assert not stark.VerifyAggregates(statements, stark.ProveAggregates(statements, [[changed]]))
+
+
+def test_verify_aggregates_any_leaf_wrong_message():
+    # Accepting any leaf does not relax the message.
+    signature = xmss.Sign(7, 5, MESSAGE)
+    other_message = bytes(byte ^ 0xFF for byte in MESSAGE)
+    statements = [Statement([xmss.SkToPk(7)], other_message)]
+    assert not stark.VerifyAggregates(statements, stark.ProveAggregates(statements, [[signature]]))
 
 
 def test_inactive_stubs():
