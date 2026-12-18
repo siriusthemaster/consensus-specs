@@ -5,6 +5,7 @@ from eth_consensus_specs.test.helpers.block import (
     build_empty_block_for_next_slot,
 )
 from eth_consensus_specs.test.helpers.constants import PQ
+from eth_consensus_specs.test.helpers.keys import pubkey_to_privkey
 from eth_consensus_specs.test.helpers.state import (
     next_slots,
     state_transition_and_sign_block,
@@ -84,3 +85,53 @@ def test_timely_attestation_for_grandparent_uses_its_payload_availability(spec, 
         assert not spec.has_flag(
             state.current_epoch_participation[validator_index], spec.TIMELY_HEAD_FLAG_INDEX
         )
+
+
+@with_phases([PQ])
+@spec_state_test
+def test_attestation_proved_at_builder_bid_leaf(spec, state):
+    """
+    Test that a block proof of an attestation signed at a builder bid leaf,
+    not at the attestation leaf of its target epoch, is accepted, since a STARK
+    proof does not bind the leaf index.
+    """
+    attestation = get_valid_attestation(
+        spec,
+        state,
+        filter_participant_set=lambda participants: {min(participants)},
+    )
+    next_slots(spec, state, spec.MIN_ATTESTATION_INCLUSION_DELAY_PQ - 1)
+    block = build_empty_block_for_next_slot(spec, state)
+    block.body.attestations = spec.Attestations.of(attestation)
+
+    bid_leaf = spec.XMSS_RESERVED_LEAVES + spec.XMSS_ATTESTATION_LEAVES
+    assert spec.is_builder_bid_leaf_index(bid_leaf)
+    assert bid_leaf != spec.compute_xmss_attestation_leaf_index(attestation.data.target.epoch)
+    block_state = state.copy()
+    spec.process_slots(block_state, block.slot)
+    statements = spec.get_attestation_statements(block_state, attestation)
+    signatures = [
+        [
+            spec.xmss_sign(pubkey_to_privkey[pubkey], bid_leaf, statement.message)
+            for pubkey in statement.pubkeys
+        ]
+        for statement in statements
+    ]
+    block.body.proof = spec.stark_prove_aggregates(statements, signatures)
+    assert all(
+        spec.xmss_get_leaf_index(signature) == bid_leaf
+        for statement_signatures in signatures
+        for signature in statement_signatures
+    )
+
+    yield "pre", state
+
+    signed_block = state_transition_and_sign_block(spec, state, block)
+
+    yield "blocks", [signed_block]
+    yield "post", state
+
+    attesters = spec.get_attesting_indices(state, attestation)
+    assert len(attesters) == 1
+    for validator_index in attesters:
+        assert state.current_epoch_participation[validator_index] != 0
